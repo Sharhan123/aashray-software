@@ -12,6 +12,7 @@ import workspaceRoutes from './routes/workspaceRoutes.js';
 import propertyManagementRoutes from './routes/propertyManagementRoutes.js';
 import dataDeletionRoutes from './routes/dataDeletionRoutes.js';
 import quickSearchRoutes from './routes/quickSearchRoutes.js';
+import gupshupWebhookRoutes from './routes/gupshupWebhookRoutes.js';
 import { requireCsrf } from './middleware/csrf.js';
 import { errorHandler, notFound } from './middleware/errors.js';
 import { availability } from './runtime/availability.js';
@@ -35,6 +36,8 @@ if (process.env.VERCEL === '1') {
 }
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
+// Gupshup cannot send the browser CSRF cookie/header; the callback authenticates with its own high-entropy URL token.
+app.use('/api/webhooks', availability.guard, gupshupWebhookRoutes);
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
 app.get('/health/ready', availability.ready);

@@ -22,6 +22,7 @@ import { chargeBalance, chargeLedger, rentChargeLedger } from '../services/finan
 import { billingCycleStartDate, billingDayForDate, periodKeyFor } from '../services/billingRules.js';
 import { businessMonthRange, classifyRentCharge, rentChargeMongoFilter, summarizeRentCharges } from '../services/rentStatus.js';
 import { residentIsInScope, scopedResidentIds, scopedRoomIds } from '../middleware/propertyAccess.js';
+import { normalizeWhatsAppRecipient, sendGupshupRentTemplate } from '../services/whatsapp/GupshupGateway.js';
 
 const router = Router(); router.use(requireAuth);
 const legacyRentReminderTemplate = 'Hello {residentName}, there is a rent due of {amount} from Aashray Paying Guest for {month}. Please pay it within 5 days of the due date ({dueDate}). Thank you.';
@@ -307,12 +308,36 @@ router.put('/settings', requirePermission('settings:write'), requireRole('SUPER_
   return res.json({ settings: { ...settings, whatsappConfigured: Boolean(process.env.WHATSAPP_ACCESS_TOKEN && settings.whatsappPhoneNumberId), whatsappAccessToken: undefined } });
 }));
 
+router.get('/residents/:residentId/whatsapp-consent', requirePermission('messages:send'), asyncHandler(async (req, res) => {
+  const residentId = String(req.params.residentId);
+  if (!/^[a-f\d]{24}$/i.test(residentId)) return res.status(400).json({ error: 'Invalid resident ID.' });
+  const resident = await Resident.findById(residentId).select('whatsappConsent').lean();
+  if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+  if (!await residentIsInScope(req, residentId)) return res.status(403).json({ error: 'You do not have access to this resident’s property.' });
+  return res.json({ consent: resident.whatsappConsent ?? { status: 'UNKNOWN', source: null, recordedAt: null } });
+}));
+
+router.put('/residents/:residentId/whatsapp-consent', requirePermission('messages:send'), asyncHandler(async (req, res) => {
+  const residentId = String(req.params.residentId);
+  if (!/^[a-f\d]{24}$/i.test(residentId)) return res.status(400).json({ error: 'Invalid resident ID.' });
+  const data = z.object({ status: z.enum(['OPTED_IN', 'OPTED_OUT']), source: z.enum(['SIGNED_FORM', 'IN_PERSON', 'DIGITAL', 'OTHER']).optional() }).parse(req.body);
+  if (data.status === 'OPTED_IN' && !data.source) return res.status(422).json({ error: 'Record how the resident gave consent before enabling WhatsApp reminders.' });
+  const resident = await Resident.findById(residentId);
+  if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+  if (!await residentIsInScope(req, residentId)) return res.status(403).json({ error: 'You do not have access to this resident’s property.' });
+  resident.set('whatsappConsent', { status: data.status, source: data.source ?? null, recordedAt: new Date(), recordedBy: req.user!.id });
+  await resident.save();
+  await AuditEvent.create({ actorId: req.user!.id, action: data.status === 'OPTED_IN' ? 'WHATSAPP_CONSENT_RECORDED' : 'WHATSAPP_CONSENT_WITHDRAWN', entityType: 'Resident', entityId: residentId });
+  return res.json({ consent: resident.whatsappConsent });
+}));
+
 router.post('/messages/prepare', requirePermission('messages:send'), asyncHandler(async (req, res) => {
   const data = z.object({ residentId: z.string().regex(/^[a-f\d]{24}$/i), propertyId: z.string().regex(/^[a-f\d]{24}$/i).optional(), messageType: z.enum(['RENT_REMINDER', 'OVERDUE', 'UTILITY', 'CUSTOM']), customMessage: z.string().max(4000).default('') }).parse(req.body);
   const resident = await Resident.findById(data.residentId).lean(); if (!resident) return res.status(404).json({ error: 'Resident not found.' });
   if (!await residentIsInScope(req, data.residentId)) return res.status(403).json({ error: 'You do not have access to this resident’s property.' });
   if (data.propertyId && req.user?.role !== 'SUPER_ADMIN' && !(req.user?.propertyIds ?? []).includes(data.propertyId)) return res.status(403).json({ error: 'You do not have access to this property.' });
   let propertyName = 'Aashray Hospitality';
+  let templateParams: string[] = [];
   if (data.propertyId) {
     const property = await (await import('../models/Property.js')).Property.findOne({ _id: data.propertyId, active: true }).lean();
     const roomIds = await Room.distinct('_id', { propertyId: data.propertyId });
@@ -362,15 +387,41 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
       const savedTemplate = settings?.rentReminderTemplate?.trim();
       const template = !savedTemplate || savedTemplate === legacyRentReminderTemplate ? defaultRentReminderTemplate : savedTemplate;
       const values: Record<string, string> = { residentName: resident.fullName, amount, month: period || 'the current billing period', dueDate: due, periodStart, periodEnd, lateFeeStart: lateFeeDate ? formatReminderDate(lateFeeDate) : 'the sixth day after the due date', property: propertyName };
+      if (data.messageType === 'RENT_REMINDER' || data.messageType === 'OVERDUE') templateParams = [values.residentName ?? '', values.amount ?? '', values.periodStart ?? '', values.periodEnd ?? '', values.dueDate ?? '', values.lateFeeStart ?? ''];
       message = template.replace(/\{(residentName|amount|month|dueDate|periodStart|periodEnd|lateFeeStart|property)\}/g, (_token, key: string) => values[key] ?? '');
     } else {
       message = `Hello ${resident.fullName}, your pending utility balance at ${propertyName} is ${amount}${period ? ` for ${period}` : ''}, due ${due}. Please clear the amount within 5 days. If you have already paid, please ignore this reminder. Thank you.`;
     }
   }
   if (!message) return res.status(422).json({ error: 'Enter a message to prepare.' });
-  const log = await MessageLog.create({ residentId: resident._id, authorId: req.user!.id, recipient: resident.mobile, messageType: data.messageType, message, deliveryMechanism: 'WHATSAPP_CLICK_TO_CHAT', status: 'PREPARED' });
-  const digits = resident.mobile.replace(/\D/g, '').replace(/^0+/, ''); const phone = digits.length === 10 ? `91${digits}` : digits;
-  return res.status(201).json({ message: log, whatsappUrl: `https://wa.me/${phone}?text=${encodeURIComponent(message)}` });
+  const log = await MessageLog.create({ residentId: resident._id, authorId: req.user!.id, recipient: resident.mobile, messageType: data.messageType, message, deliveryMechanism: 'WHATSAPP_CLICK_TO_CHAT', status: 'PREPARED', templateParams });
+  let phone = '';
+  try { phone = normalizeWhatsAppRecipient(resident.mobile); } catch { phone = resident.mobile.replace(/\D/g, '').replace(/^0+/, ''); if (phone.length === 10) phone = `91${phone}`; }
+  return res.status(201).json({ message: log, whatsappUrl: `https://wa.me/${phone}?text=${encodeURIComponent(message)}`, gupshupEligible: templateParams.length === 6, whatsappConsent: resident.whatsappConsent ?? { status: 'UNKNOWN' } });
+}));
+
+router.post('/messages/:id/send-gupshup', requirePermission('messages:send'), asyncHandler(async (req, res) => {
+  const id = String(req.params.id);
+  if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ error: 'Invalid message ID.' });
+  const existing = await MessageLog.findById(id);
+  if (!existing) return res.status(404).json({ error: 'Message record not found.' });
+  if (!await residentIsInScope(req, String(existing.residentId))) return res.status(403).json({ error: 'You do not have access to this resident’s property.' });
+  if (!['RENT_REMINDER', 'OVERDUE'].includes(existing.messageType) || existing.templateParams.length !== 6) return res.status(422).json({ error: 'Only a prepared rent reminder matching the approved Gupshup template can be sent through Gupshup.' });
+  const resident = await Resident.findById(existing.residentId).select('status whatsappConsent').lean();
+  if (!resident || !['ACTIVE', 'NOTICE'].includes(resident.status)) return res.status(422).json({ error: 'WhatsApp reminders can only be sent to current or notice residents.' });
+  if (resident.whatsappConsent?.status !== 'OPTED_IN') return res.status(422).json({ error: 'This resident has not opted in to WhatsApp reminders.' });
+  if (existing.status !== 'PREPARED' || existing.deliveryMechanism !== 'WHATSAPP_CLICK_TO_CHAT') return res.status(409).json({ error: 'This reminder was already submitted or is no longer available to send.' });
+  const sending = await MessageLog.findOneAndUpdate({ _id: existing._id, status: 'PREPARED', deliveryMechanism: 'WHATSAPP_CLICK_TO_CHAT' }, { $set: { status: 'SENDING' } }, { new: true });
+  if (!sending) return res.status(409).json({ error: 'This reminder is already being sent or was already submitted.' });
+  try {
+    const result = await sendGupshupRentTemplate(existing.recipient, existing.templateParams);
+    const message = await MessageLog.findByIdAndUpdate(existing._id, { $set: { deliveryMechanism: 'GUPSHUP_TEMPLATE', status: 'SUBMITTED', providerMessageId: result.providerMessageId, providerError: '', sentAt: result.submittedAt, deliveryStatusAt: result.submittedAt } }, { new: true });
+    return res.json({ message, provider: 'GUPSHUP', status: 'SUBMITTED' });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0, 500) : 'Gupshup send failed.';
+    await MessageLog.findByIdAndUpdate(existing._id, { $set: { status: 'FAILED', providerError: reason, deliveryStatusAt: new Date() } });
+    return res.status(502).json({ error: reason });
+  }
 }));
 router.post('/messages/:id/opened', requirePermission('messages:send'), asyncHandler(async (req, res) => {
   const existing = await MessageLog.findById(req.params.id); if (!existing) return res.status(404).json({ error: 'Message record not found.' });

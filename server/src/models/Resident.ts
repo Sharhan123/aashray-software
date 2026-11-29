@@ -26,6 +26,12 @@ const residentSchema = new Schema({
   // Existing resident records stay unassigned until their property's gender is confirmed.
   gender: { type: String, enum: ['MALE', 'FEMALE'], default: null },
   mobile: { type: String, required: true, trim: true, maxlength: 24, index: true },
+  whatsappConsent: {
+    status: { type: String, enum: ['UNKNOWN', 'OPTED_IN', 'OPTED_OUT'], default: 'UNKNOWN' },
+    source: { type: String, enum: ['SIGNED_FORM', 'IN_PERSON', 'DIGITAL', 'OTHER'], default: null },
+    recordedAt: { type: Date, default: null },
+    recordedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  },
   email: { type: String, trim: true, lowercase: true, maxlength: 254, default: '' },
   address: { type: String, trim: true, maxlength: 500, default: '' },
   referenceName: { type: String, trim: true, maxlength: 140, default: '' },
