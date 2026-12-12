@@ -27,8 +27,17 @@ async function customerAppToken(): Promise<string> {
     headers: { 'X-Customer-Secret': config.customerSecret },
     signal: AbortSignal.timeout(12_000),
   });
-  const payload = await response.json().catch(() => ({})) as { token?: string; expiresAt?: string; message?: string };
-  if (!response.ok || !payload.token) throw new Error(`Gupshup token request failed (${response.status}).`);
+  const responseText = await response.text();
+  let payload: { token?: string; expiresAt?: string; message?: string; error?: string; details?: string } = {};
+  try { payload = JSON.parse(responseText) as typeof payload; } catch { /* Keep non-JSON provider errors readable below. */ }
+  if (!response.ok || !payload.token) {
+    const providerReason = [payload.message, payload.error, payload.details, responseText]
+      .find((value) => typeof value === 'string' && value.trim())
+      ?.trim()
+      .slice(0, 300);
+    const safeReason = providerReason?.split(config.customerSecret).join('[redacted]');
+    throw new Error(`Gupshup token request failed (${response.status})${safeReason ? `: ${safeReason}` : '.'}`);
+  }
   const expiresAt = payload.expiresAt ? Date.parse(payload.expiresAt) : Date.now() + 23 * 60 * 60_000;
   catCache = { token: payload.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 23 * 60 * 60_000 };
   return catCache.token;
