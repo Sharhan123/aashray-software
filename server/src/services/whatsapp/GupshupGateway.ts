@@ -1,5 +1,5 @@
 const GUPSHUP_API = 'https://api.gupshup.io';
-const DEFAULT_APP_ID = 'b974405f-ca60-4ced-9d52-3e0dbe2cfbd8';
+const DEFAULT_APP_ID = 'b974405f-ca60-4ced-9d52-3e0dbe2cfba8';
 const DEFAULT_APP_NAME = 'aashray777';
 const DEFAULT_SOURCE_NUMBER = '919737326777';
 const DEFAULT_TEMPLATE_ID = '1d799a14-8fa3-4acf-9f19-6ff37078b816';
