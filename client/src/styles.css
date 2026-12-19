@@ -309,7 +309,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .dashboard-overdue-callout>div{display:grid;gap:2px;min-width:0;flex:1}
 .dashboard-overdue-callout>div>small{color:#788a99;font-size:8px;font-weight:800;letter-spacing:.1em}
 .dashboard-overdue-callout>div>b{color:#253b4e;font-size:11px}
-.dashboard-overdue-callout>strong{color:#b77716;font-size:12px;white-space:nowrap}
+.dashboard-overdue-callout>.dashboard-overdue-amount{color:#b77716;font-size:12px;font-weight:700;white-space:nowrap;text-decoration:none}
+.dashboard-overdue-callout>.dashboard-overdue-amount:hover{text-decoration:underline}
+.dashboard-overdue-amount:focus-visible{outline:2px solid currentColor;outline-offset:4px;border-radius:3px}
+.billing-row-actions{gap:6px 12px;flex-wrap:wrap}
 .dashboard-priority-metrics{grid-template-columns:repeat(12,minmax(0,1fr));gap:12px;margin:0 0 15px}
 .dashboard-priority-metrics>.dashboard-metric{grid-column:span 3;min-height:104px;padding:16px;background:#fff;border-color:#e2e9ef;border-radius:12px;text-align:left}
 .dashboard-priority-metrics>.dashboard-metric:nth-child(5){grid-column:2/span 3}
@@ -423,7 +426,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .app-shell[data-theme=dark] .dashboard-occupancy-facts>b>small,.app-shell[data-theme=dark] .dashboard-occupancy-facts>span,.app-shell[data-theme=dark] .dashboard-occupancy-facts>span>strong,.app-shell[data-theme=dark] .dashboard-occupancy-ring>div>span,.app-shell[data-theme=dark] .dashboard-overdue-callout>div>small{color:#a0b0ba}
 .app-shell[data-theme=dark] .dashboard-occupancy-divider,.app-shell[data-theme=dark] .dashboard-property-row,.app-shell[data-theme=dark] .dashboard-followup-row{border-color:#2b3947}
 .app-shell[data-theme=dark] .dashboard-overdue-icon{background:#3b3020;color:#e1b354}
-.app-shell[data-theme=dark] .dashboard-overdue-callout>strong,.app-shell[data-theme=dark] .dashboard-followup-amount,.app-shell[data-theme=dark] .dashboard-property-overdue>b{color:#edb553}
+.app-shell[data-theme=dark] .dashboard-overdue-callout>.dashboard-overdue-amount,.app-shell[data-theme=dark] .dashboard-followup-amount,.app-shell[data-theme=dark] .dashboard-property-overdue>b{color:#edb553}
 .app-shell[data-theme=dark] .dashboard-property-icon,.app-shell[data-theme=dark] .dashboard-followup-avatar,.app-shell[data-theme=dark] .dashboard-payment-avatar{background:#1e3a44;color:#73c7df}
 .app-shell[data-theme=dark] .dashboard-property-copy>b>small{background:#203846;color:#9dd0e0}
 .app-shell[data-theme=dark] .dashboard-property-copy>b>small.female{background:#34293e;color:#d2a7e2}

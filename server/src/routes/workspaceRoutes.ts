@@ -14,6 +14,7 @@ import { Payment } from '../models/Payment.js';
 import { DepositTransaction } from '../models/DepositTransaction.js';
 import { ResidentMigration } from '../models/ResidentMigration.js';
 import { MessageLog } from '../models/MessageLog.js';
+import { WhatsAppReply } from '../models/WhatsAppReply.js';
 import { AppSettings } from '../models/AppSettings.js';
 import { AuditEvent } from '../models/AuditEvent.js';
 import { OwnerReminder } from '../models/OwnerReminder.js';
@@ -332,7 +333,7 @@ router.put('/residents/:residentId/whatsapp-consent', requirePermission('message
 }));
 
 router.post('/messages/prepare', requirePermission('messages:send'), asyncHandler(async (req, res) => {
-  const data = z.object({ residentId: z.string().regex(/^[a-f\d]{24}$/i), propertyId: z.string().regex(/^[a-f\d]{24}$/i).optional(), messageType: z.enum(['RENT_REMINDER', 'OVERDUE', 'UTILITY', 'CUSTOM']), customMessage: z.string().max(4000).default('') }).parse(req.body);
+  const data = z.object({ residentId: z.string().regex(/^[a-f\d]{24}$/i), propertyId: z.string().regex(/^[a-f\d]{24}$/i).optional(), chargeId: z.string().regex(/^[a-f\d]{24}$/i).optional(), periodKey: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(), rentStatus: z.enum(['DUE_GRACE']).optional(), messageType: z.enum(['RENT_REMINDER', 'OVERDUE', 'UTILITY', 'BALANCE', 'CUSTOM']), customMessage: z.string().max(4000).default('') }).parse(req.body);
   const resident = await Resident.findById(data.residentId).lean(); if (!resident) return res.status(404).json({ error: 'Resident not found.' });
   if (!await residentIsInScope(req, data.residentId)) return res.status(403).json({ error: 'You do not have access to this resident’s property.' });
   if (data.propertyId && req.user?.role !== 'SUPER_ADMIN' && !(req.user?.propertyIds ?? []).includes(data.propertyId)) return res.status(403).json({ error: 'You do not have access to this property.' });
@@ -346,9 +347,17 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
   }
   let message = data.customMessage.trim();
   if (data.messageType !== 'CUSTOM') {
-    const onlyOverdue = data.messageType === 'OVERDUE' || data.messageType === 'UTILITY';
-    const overdueRentFilter = data.messageType === 'OVERDUE' ? rentChargeMongoFilter('OVERDUE') : {};
-    const charges = await Charge.find({ residentId: resident._id, ...(data.messageType === 'UTILITY' ? { kind: 'UTILITY', ...(onlyOverdue ? { dueAt: { $lt: new Date() } } : {}) } : { kind: 'RENT', ...(data.messageType === 'OVERDUE' ? overdueRentFilter : {}), $expr: { $lt: [{ $add: ['$paidPaise', { $ifNull: ['$externalPaidPaise', 0] }] }, '$amountPaise'] } }) }).sort({ dueAt: 1 }).lean();
+    const onlyOverdue = data.messageType === 'OVERDUE' || (data.messageType === 'UTILITY' && !data.chargeId);
+    const rentStatusFilter = data.messageType === 'OVERDUE' ? rentChargeMongoFilter('OVERDUE')
+      : data.messageType === 'RENT_REMINDER' && data.rentStatus ? rentChargeMongoFilter(data.rentStatus) : {};
+    if (data.messageType === 'BALANCE' && !data.chargeId) return res.status(422).json({ error: 'Choose an outstanding charge first.' });
+    const charges = (await Charge.find({
+      residentId: resident._id,
+      ...(data.chargeId ? { _id: data.chargeId } : {}),
+      ...(data.periodKey ? { periodKey: data.periodKey } : {}),
+      kind: data.messageType === 'BALANCE' ? { $in: ['OPENING_BALANCE', 'CHECKOUT_ADJUSTMENT'] } : data.messageType === 'UTILITY' ? 'UTILITY' : 'RENT',
+      ...(data.messageType === 'UTILITY' && onlyOverdue ? { dueAt: { $lt: new Date() } } : rentStatusFilter),
+    }).sort({ dueAt: 1 }).lean()).filter((charge) => chargeBalance(charge) > 0);
     if (!charges.length) return res.status(422).json({ error: onlyOverdue ? 'There are no overdue unpaid charges of this type for this resident.' : 'There are no unpaid charges of this type to remind this resident about.' });
     const balance = charges.reduce((sum, c) => sum + chargeBalance(c), 0);
     const amount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(balance / 100);
@@ -389,6 +398,8 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
       const values: Record<string, string> = { residentName: resident.fullName, amount, month: period || 'the current billing period', dueDate: due, periodStart, periodEnd, lateFeeStart: lateFeeDate ? formatReminderDate(lateFeeDate) : 'the sixth day after the due date', property: propertyName };
       if (data.messageType === 'RENT_REMINDER' || data.messageType === 'OVERDUE') templateParams = [values.residentName ?? '', values.amount ?? '', values.periodStart ?? '', values.periodEnd ?? '', values.dueDate ?? '', values.lateFeeStart ?? ''];
       message = template.replace(/\{(residentName|amount|month|dueDate|periodStart|periodEnd|lateFeeStart|property)\}/g, (_token, key: string) => values[key] ?? '');
+    } else if (data.messageType === 'BALANCE') {
+      message = `Hello ${resident.fullName}, ${amount} remains outstanding at ${propertyName} for ${charges[0]!.description}, due ${due}. If you have already paid, please ignore this reminder. Thank you.`;
     } else {
       message = `Hello ${resident.fullName}, your pending utility balance at ${propertyName} is ${amount}${period ? ` for ${period}` : ''}, due ${due}. Please clear the amount within 5 days. If you have already paid, please ignore this reminder. Thank you.`;
     }
@@ -435,7 +446,12 @@ router.get('/messages', requirePermission('messages:read'), asyncHandler(async (
   const scope = await scopedResidentIds(req, requestedPropertyId);
   if (scope.forbidden) return res.status(403).json({ error: 'You do not have access to this property.' });
   if (scope.ids !== null) filter.residentId = { $in: scope.ids };
-  const messages = await MessageLog.find(filter).populate('residentId', 'residentId fullName').populate('authorId', 'name').sort({ createdAt: -1 }).limit(200).lean(); return res.json({ messages });
+  const includeReplies = req.query.replies === 'true';
+  const [messages, replies] = await Promise.all([
+    MessageLog.find(filter).populate('residentId', 'residentId fullName mobile').populate('authorId', 'name').sort({ createdAt: -1, _id: -1 }).limit(200).lean(),
+    includeReplies ? WhatsAppReply.find(filter).populate('residentId', 'residentId fullName mobile').sort({ receivedAt: -1, _id: -1 }).limit(200).lean() : [],
+  ]);
+  return res.json({ messages, ...(includeReplies ? { replies } : {}) });
 }));
 
 router.get('/reports/:name', requirePermission('reports:read'), asyncHandler(async (req, res) => {
