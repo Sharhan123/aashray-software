@@ -45,9 +45,15 @@ describe('Gupshup webhook', () => {
     await supertest(app).post('/webhooks/gupshup').send(event).expect(401);
     expect(MessageLog.updateMany).not.toHaveBeenCalled();
     await supertest(app).post('/webhooks/gupshup').query({ token }).send(event).expect(200);
-    expect(MessageLog.updateMany).toHaveBeenCalledWith({ providerMessageId: { $in: ['outbound-1'] } }, {
+    expect(MessageLog.updateMany).toHaveBeenCalledWith({ providerMessageId: { $in: ['outbound-1'] }, status: { $in: ['SENDING', 'SUBMITTED', 'SENT', 'FAILED'] } }, {
       $set: expect.objectContaining({ status: 'FAILED', providerError: 'low balance' }),
     });
     expect(WhatsAppReply.updateOne).not.toHaveBeenCalled();
   });
+});
+
+it('does not allow delayed enqueued callbacks to overwrite delivery confirmation', async () => {
+  vi.stubEnv('GUPSHUP_WEBHOOK_TOKEN', token);
+  await supertest(app).post('/webhooks/gupshup').query({ token }).send({ type: 'message-event', payload: { id: 'outbound-1', type: 'enqueued' } }).expect(200);
+  expect(MessageLog.updateMany).toHaveBeenCalledWith({ providerMessageId: { $in: ['outbound-1'] }, status: { $in: ['SENDING', 'SUBMITTED'] } }, { $set: expect.objectContaining({ status: 'SUBMITTED' }) });
 });

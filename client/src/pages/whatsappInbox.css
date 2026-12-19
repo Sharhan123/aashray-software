@@ -52,3 +52,12 @@
   .whatsapp-inbox-sidebar { border-inline-end: 0; border-bottom: 1px solid var(--ui-line, #dce6ed); }
   .whatsapp-inbox-conversations { max-height: 230px; }
 }
+.reminder-row-control { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.reminder-count { color: var(--ui-muted, #64778a); font-size: .75rem; line-height: 1.35; font-weight: 500; overflow-wrap: anywhere; }
+a.reminder-count:hover { text-decoration: underline; }
+.reminder-preview-dialog { max-width: 680px; }
+.reminder-preview-content { padding: 18px; display: grid; gap: 14px; }
+.reminder-preview-content .message-preview { margin: 0; white-space: pre-wrap; }
+.whatsapp-inbox-statistics { display: grid; grid-template-columns: repeat(auto-fit,minmax(155px,1fr)); gap: 12px; margin-bottom: 16px; }
+.whatsapp-inbox-statistics > div { display: grid; gap: 6px; background: var(--ui-surface,#fff); color: var(--ui-text,#20334b); border: 1px solid var(--ui-line,#dce6ed); border-radius: 12px; padding: 14px; }
+.whatsapp-inbox-statistics strong { font-size: 1.5rem; }

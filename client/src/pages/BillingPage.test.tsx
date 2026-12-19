@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { BillingPage } from './BusinessPages';
+import { BillingPage, MessagesPage } from './BusinessPages';
 
 const { get, post, toast } = vi.hoisted(() => ({
   get: vi.fn(),
@@ -26,11 +27,11 @@ describe('Billing ledger payment', () => {
     const resident = { _id: 'resident-1', fullName: 'Test Resident' };
     const first = { _id: 'charge-1', residentId: resident, kind: 'RENT', description: 'First rent charge', periodKey: '2026-12', dueAt: '2026-12-01', amountPaise: 900000, paidPaise: 0, balancePaise: 900000, rentStatus: 'OVERDUE' };
     const selected = { ...first, _id: 'charge-2', description: 'Second rent charge', balancePaise: 650000, paidPaise: 250000 };
-    get.mockResolvedValueOnce({ charges: [first, selected], total: 2, pages: 1 });
-    get.mockResolvedValueOnce({ charges: [first], total: 1, pages: 1 });
+    let ledgerCalls = 0;
+    get.mockImplementation(async (path: string) => path === '/messages/inbox' ? { conversations: [] } : ++ledgerCalls === 1 ? { charges: [first, selected], total: 2, pages: 1 } : { charges: [first], total: 1, pages: 1 });
     post.mockResolvedValueOnce({ payment: { _id: 'payment-1' } });
 
-    render(<MemoryRouter initialEntries={[url]}><BillingPage /><CurrentLocation /></MemoryRouter>);
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[url]}><BillingPage /><CurrentLocation /></MemoryRouter></QueryClientProvider>);
     const row = await screen.findByRole('row', { name: /Second rent charge/ });
     fireEvent.click(within(row).getByRole('button', { name: 'Record payment' }));
     const dialog = screen.getByRole('dialog');
@@ -49,8 +50,39 @@ describe('Billing ledger payment', () => {
     await waitFor(() => expect(screen.queryByText('Second rent charge')).not.toBeInTheDocument());
     expect(screen.getByText('First rent charge')).toBeInTheDocument();
     expect(screen.getByTestId('location')).toHaveTextContent(url);
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(get.mock.calls[0]?.[0]).toEqual(get.mock.calls[1]?.[0]);
+    expect(ledgerCalls).toBe(2);
     expect(toast).toHaveBeenCalledWith('Payment recorded successfully.');
   });
+});
+
+const conversation = { key: 'resident-1', residentId: 'resident-1', name: 'Test Resident', phone: '919999999999', sent: 3, submitted: 1, failed: 1, replies: 1, lastSentAt: '2026-12-02T12:00:00Z', chargeSent: { 'charge-1': 2 }, periodSent: {}, latest: { time: '2026-12-03T12:00:00Z', text: 'I will pay tomorrow', incoming: true } };
+
+it('previews a reminder for the exact overdue charge and keeps the ledger open after submission', async () => {
+  get.mockReset(); post.mockReset();
+  const url = '/billing?kind=RENT&outstanding=true&rentStatus=OVERDUE&period=2026-12';
+  get.mockImplementation(async (path: string) => path === '/messages/inbox' ? { conversations: [conversation] } : { charges: [{ _id: 'charge-1', residentId: { _id: 'resident-1', fullName: 'Test Resident' }, kind: 'RENT', description: 'Overdue rent', periodKey: '2026-12', dueAt: '2026-12-01', amountPaise: 900000, paidPaise: 0, balancePaise: 900000, rentStatus: 'OVERDUE' }], total: 1, pages: 1 });
+  post.mockResolvedValueOnce({ message: { _id: 'reminder-1', message: 'Rent reminder preview', status: 'PREPARED' }, gupshupEligible: true, whatsappConsent: { status: 'OPTED_IN' } });
+  post.mockResolvedValueOnce({ message: { _id: 'reminder-1', message: 'Rent reminder preview', status: 'SUBMITTED' } });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[url]}><BillingPage/><CurrentLocation/></MemoryRouter></QueryClientProvider>);
+  expect(await screen.findByText('3 sent ? 2 linked ? 1 pending ? 1 reply')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Remind' }));
+  expect(await screen.findByText('Rent reminder preview')).toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith('/messages/prepare', expect.objectContaining({ residentId: 'resident-1', chargeId: 'charge-1', messageType: 'OVERDUE' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send using Gupshup' }));
+  expect(await screen.findByText(/Reminder submitted/)).toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith('/messages/reminder-1/send-gupshup', {});
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(screen.getByTestId('location')).toHaveTextContent(url);
+  expect(screen.getByText('Overdue rent')).toBeInTheDocument();
+});
+
+it('loads a resident conversation and displays incoming replies and delivery counts', async () => {
+  get.mockReset(); post.mockReset();
+  get.mockImplementation(async (path: string) => path === '/messages/inbox' ? { conversations: [conversation] } : path.startsWith('/messages/thread?') ? { messages: [{ _id: 'sent', message: 'Please pay rent', status: 'DELIVERED', messageType: 'RENT_REMINDER', sentAt: '2026-12-02T12:00:00Z' }], replies: [{ _id: 'reply', message: 'I will pay tomorrow', receivedAt: '2026-12-03T12:00:00Z' }], hasMore: false } : { consent: { status: 'OPTED_IN' } });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MessagesPage/></MemoryRouter></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: /Test Resident/ }));
+  expect(await screen.findByText('Please pay rent')).toBeInTheDocument();
+  expect(screen.getByText('I will pay tomorrow', { exact: true })).toBeInTheDocument();
+  expect(screen.getByText('DELIVERED')).toBeInTheDocument();
+  expect(screen.getByText('Resident reply')).toBeInTheDocument();
 });

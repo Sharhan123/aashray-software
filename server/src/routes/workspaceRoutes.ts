@@ -24,6 +24,7 @@ import { billingCycleStartDate, billingDayForDate, periodKeyFor } from '../servi
 import { businessMonthRange, classifyRentCharge, rentChargeMongoFilter, summarizeRentCharges } from '../services/rentStatus.js';
 import { residentIsInScope, scopedResidentIds, scopedRoomIds } from '../middleware/propertyAccess.js';
 import { normalizeWhatsAppRecipient, sendGupshupRentTemplate } from '../services/whatsapp/GupshupGateway.js';
+import { reminderConversations } from '../services/whatsapp/reminderHistory.js';
 
 const router = Router(); router.use(requireAuth);
 const legacyRentReminderTemplate = 'Hello {residentName}, there is a rent due of {amount} from Aashray Paying Guest for {month}. Please pay it within 5 days of the due date ({dueDate}). Thank you.';
@@ -339,6 +340,8 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
   if (data.propertyId && req.user?.role !== 'SUPER_ADMIN' && !(req.user?.propertyIds ?? []).includes(data.propertyId)) return res.status(403).json({ error: 'You do not have access to this property.' });
   let propertyName = 'Aashray Hospitality';
   let templateParams: string[] = [];
+  let reminderChargeIds: Types.ObjectId[] = [];
+  let reminderPeriodKeys: string[] = [];
   if (data.propertyId) {
     const property = await (await import('../models/Property.js')).Property.findOne({ _id: data.propertyId, active: true }).lean();
     const roomIds = await Room.distinct('_id', { propertyId: data.propertyId });
@@ -347,18 +350,19 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
   }
   let message = data.customMessage.trim();
   if (data.messageType !== 'CUSTOM') {
-    const onlyOverdue = data.messageType === 'OVERDUE' || (data.messageType === 'UTILITY' && !data.chargeId);
+    const onlyOverdue = data.messageType === 'OVERDUE';
     const rentStatusFilter = data.messageType === 'OVERDUE' ? rentChargeMongoFilter('OVERDUE')
       : data.messageType === 'RENT_REMINDER' && data.rentStatus ? rentChargeMongoFilter(data.rentStatus) : {};
-    if (data.messageType === 'BALANCE' && !data.chargeId) return res.status(422).json({ error: 'Choose an outstanding charge first.' });
     const charges = (await Charge.find({
       residentId: resident._id,
       ...(data.chargeId ? { _id: data.chargeId } : {}),
       ...(data.periodKey ? { periodKey: data.periodKey } : {}),
-      kind: data.messageType === 'BALANCE' ? { $in: ['OPENING_BALANCE', 'CHECKOUT_ADJUSTMENT'] } : data.messageType === 'UTILITY' ? 'UTILITY' : 'RENT',
-      ...(data.messageType === 'UTILITY' && onlyOverdue ? { dueAt: { $lt: new Date() } } : rentStatusFilter),
+      ...(data.messageType === 'BALANCE' ? {} : { kind: data.messageType === 'UTILITY' ? 'UTILITY' : 'RENT' }),
+      ...rentStatusFilter,
     }).sort({ dueAt: 1 }).lean()).filter((charge) => chargeBalance(charge) > 0);
     if (!charges.length) return res.status(422).json({ error: onlyOverdue ? 'There are no overdue unpaid charges of this type for this resident.' : 'There are no unpaid charges of this type to remind this resident about.' });
+    reminderChargeIds = charges.map((charge) => charge._id);
+    reminderPeriodKeys = [...new Set(charges.map((charge) => charge.periodKey).filter(Boolean))];
     const balance = charges.reduce((sum, c) => sum + chargeBalance(c), 0);
     const amount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(balance / 100);
     const formatReminderDate = (date: Date) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'long', timeZone: 'Asia/Kolkata' }).format(date);
@@ -399,13 +403,13 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
       if (data.messageType === 'RENT_REMINDER' || data.messageType === 'OVERDUE') templateParams = [values.residentName ?? '', values.amount ?? '', values.periodStart ?? '', values.periodEnd ?? '', values.dueDate ?? '', values.lateFeeStart ?? ''];
       message = template.replace(/\{(residentName|amount|month|dueDate|periodStart|periodEnd|lateFeeStart|property)\}/g, (_token, key: string) => values[key] ?? '');
     } else if (data.messageType === 'BALANCE') {
-      message = `Hello ${resident.fullName}, ${amount} remains outstanding at ${propertyName} for ${charges[0]!.description}, due ${due}. If you have already paid, please ignore this reminder. Thank you.`;
+      message = `Hello ${resident.fullName}, ${amount} remains outstanding at ${propertyName} for ${charges.map((charge) => `${charge.description} (${formatReminderDate(charge.dueAt)})`).join(', ')}. If you have already paid, please ignore this reminder. Thank you.`;
     } else {
       message = `Hello ${resident.fullName}, your pending utility balance at ${propertyName} is ${amount}${period ? ` for ${period}` : ''}, due ${due}. Please clear the amount within 5 days. If you have already paid, please ignore this reminder. Thank you.`;
     }
   }
   if (!message) return res.status(422).json({ error: 'Enter a message to prepare.' });
-  const log = await MessageLog.create({ residentId: resident._id, authorId: req.user!.id, recipient: resident.mobile, messageType: data.messageType, message, deliveryMechanism: 'WHATSAPP_CLICK_TO_CHAT', status: 'PREPARED', templateParams });
+  const log = await MessageLog.create({ residentId: resident._id, authorId: req.user!.id, recipient: resident.mobile, messageType: data.messageType, message, deliveryMechanism: 'WHATSAPP_CLICK_TO_CHAT', status: 'PREPARED', templateParams, chargeIds: reminderChargeIds, periodKeys: reminderPeriodKeys });
   let phone = '';
   try { phone = normalizeWhatsAppRecipient(resident.mobile); } catch { phone = resident.mobile.replace(/\D/g, '').replace(/^0+/, ''); if (phone.length === 10) phone = `91${phone}`; }
   return res.status(201).json({ message: log, whatsappUrl: `https://wa.me/${phone}?text=${encodeURIComponent(message)}`, gupshupEligible: templateParams.length === 6, whatsappConsent: resident.whatsappConsent ?? { status: 'UNKNOWN' } });
@@ -437,9 +441,37 @@ router.post('/messages/:id/send-gupshup', requirePermission('messages:send'), as
 router.post('/messages/:id/opened', requirePermission('messages:send'), asyncHandler(async (req, res) => {
   const existing = await MessageLog.findById(req.params.id); if (!existing) return res.status(404).json({ error: 'Message record not found.' });
   if (!await residentIsInScope(req, String(existing.residentId))) return res.status(403).json({ error: 'You do not have access to this resident’s property.' });
-  const message = await MessageLog.findByIdAndUpdate(req.params.id, { $set: { status: 'OPENED_MANUALLY', openedAt: new Date() } }, { new: true });
+  const message = await MessageLog.findOneAndUpdate({ _id: req.params.id, status: { $in: ['PREPARED', 'OPENED_MANUALLY'] } }, { $set: { status: 'OPENED_MANUALLY', openedAt: new Date() } }, { new: true });
   if (!message) return res.status(404).json({ error: 'Message record not found.' }); return res.json({ message });
 }));
+router.get('/messages/inbox', requirePermission('messages:read'), asyncHandler(async (req, res) => {
+  const propertyId = z.string().regex(/^[a-f\d]{24}$/i).optional().parse(req.query.propertyId);
+  const scope = await scopedResidentIds(req, propertyId);
+  if (scope.forbidden) return res.status(403).json({ error: 'You do not have access to this property.' });
+  return res.json({ conversations: await reminderConversations(scope.ids) });
+}));
+
+router.get('/messages/thread', requirePermission('messages:read'), asyncHandler(async (req, res) => {
+  const query = z.object({
+    residentId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+    sender: z.string().regex(/^\d{10,15}$/).optional(),
+    propertyId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+    page: z.coerce.number().int().min(1).max(10000).default(1),
+  }).refine((value) => Boolean(value.residentId) !== Boolean(value.sender), 'Choose a resident or sender.').parse(req.query);
+  const scope = await scopedResidentIds(req, query.propertyId);
+  if (scope.forbidden || (scope.ids !== null && (!query.residentId || !scope.ids.some((id) => String(id) === query.residentId)))) {
+    return res.status(403).json({ error: 'You do not have access to this conversation.' });
+  }
+  const pageSize = 50;
+  const skip = (query.page - 1) * pageSize;
+  const replyFilter = query.residentId ? { residentId: query.residentId } : { residentId: null, sender: query.sender };
+  const [messages, replies] = await Promise.all([
+    query.residentId ? MessageLog.find({ residentId: query.residentId, status: { $ne: 'PREPARED' } }).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(pageSize + 1).lean() : [],
+    WhatsAppReply.find(replyFilter).sort({ receivedAt: -1, _id: -1 }).skip(skip).limit(pageSize + 1).lean(),
+  ]);
+  return res.json({ messages: messages.slice(0, pageSize), replies: replies.slice(0, pageSize), hasMore: messages.length > pageSize || replies.length > pageSize });
+}));
+
 router.get('/messages', requirePermission('messages:read'), asyncHandler(async (req, res) => {
   const filter: Record<string, unknown> = {};
   const requestedPropertyId = req.query.propertyId && /^[a-f\d]{24}$/i.test(String(req.query.propertyId)) ? String(req.query.propertyId) : undefined;

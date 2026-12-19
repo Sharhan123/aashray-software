@@ -60,7 +60,15 @@ router.post('/gupshup', asyncHandler(async (req, res) => {
   if (providerIds.length && status) {
     const update: Record<string, unknown> = { status, deliveryStatusAt: new Date() };
     if (status === 'FAILED') update.providerError = String(payload.reason ?? payload.error ?? payload.payload?.reason ?? 'Delivery failed.').slice(0, 500);
-    await MessageLog.updateMany({ providerMessageId: { $in: providerIds } }, { $set: update });
+    else update.providerError = '';
+    const previousStatuses = {
+      SUBMITTED: ['SENDING', 'SUBMITTED'],
+      SENT: ['SENDING', 'SUBMITTED', 'SENT'],
+      DELIVERED: ['SENDING', 'SUBMITTED', 'SENT', 'DELIVERED', 'FAILED'],
+      READ: ['SENDING', 'SUBMITTED', 'SENT', 'DELIVERED', 'READ', 'FAILED'],
+      FAILED: ['SENDING', 'SUBMITTED', 'SENT', 'FAILED'],
+    };
+    await MessageLog.updateMany({ providerMessageId: { $in: providerIds }, status: { $in: previousStatuses[status] } }, { $set: update });
   }
   return res.sendStatus(200);
 }));

@@ -9,6 +9,8 @@ const messageLogSchema = new Schema({
   status: { type: String, enum: ['PREPARED', 'OPENED_MANUALLY', 'SENDING', 'SUBMITTED', 'SENT', 'DELIVERED', 'READ', 'FAILED'], default: 'PREPARED' },
   openedAt: { type: Date, default: null },
   templateParams: { type: [String], default: [] },
+  chargeIds: { type: [Schema.Types.ObjectId], default: [] },
+  periodKeys: { type: [String], default: [] },
   providerMessageId: { type: String, default: null, index: true },
   providerError: { type: String, maxlength: 500, default: '' },
   sentAt: { type: Date, default: null },
