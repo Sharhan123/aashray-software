@@ -305,7 +305,7 @@ function CheckoutSummaryCard({ checkout, resident, ledger, canRecordRefund, canS
   const { toast } = useFeedback();
   const [refundOpen, setRefundOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [preparedDueReminder, setPreparedDueReminder] = useState<Json | null>(null);
+  const [dueReminderTarget, setDueReminderTarget] = useState<ReminderTarget | null>(null);
   const refundDeadline = businessDatePlusDays(checkout.checkoutDate, 21);
   const refundEligible = Date.now() >= refundDeadline.getTime();
   const refundableRemainingPaise = Number(checkout.refundableRemainingPaise ?? checkout.depositRetainedPaise ?? 0);
@@ -341,21 +341,9 @@ function CheckoutSummaryCard({ checkout, resident, ledger, canRecordRefund, canS
     } catch (error) { toast((error as Error).message, 'error'); }
     finally { setBusy(false); }
   }
-  async function prepareDueReminder() {
-    setBusy(true);
-    try {
-      const amount = money(settlementDuePaise);
-      const customMessage = `Hello ${resident.fullName}, our checkout settlement shows ${amount} still payable to Aashray Hospitality after adjusting your security deposit. Please arrange payment. If you have already paid, please ignore this reminder. Thank you.`;
-      const result = await api.post<Json>('/messages/prepare', { residentId: resident._id, messageType: 'CUSTOM', customMessage });
-      setPreparedDueReminder(result); toast('Due reminder prepared. Review it, then open WhatsApp to send it.');
-    } catch (error) { toast((error as Error).message, 'error'); }
-    finally { setBusy(false); }
-  }
-  function openDueReminder() {
-    if (!preparedDueReminder?.whatsappUrl) return;
-    window.open(String(preparedDueReminder.whatsappUrl), '_blank', 'noopener,noreferrer');
-    const messageId = preparedDueReminder.message?._id;
-    if (messageId) void api.post(`/messages/${messageId}/opened`, {}).then(onUpdated).catch(() => undefined);
+  function prepareDueReminder() {
+    const customMessage = `Hello ${resident.fullName}, our checkout settlement shows ${money(settlementDuePaise)} still payable to Aashray Hospitality after adjusting your security deposit. Please arrange payment. If you have already paid, please ignore this reminder. Thank you.`;
+    setDueReminderTarget({ residentId: resident._id, messageType: 'CUSTOM', customMessage });
   }
   async function downloadSummary() { try { await downloadCheckoutSummaryPdf(pdfData); toast('Checkout summary PDF downloaded.'); } catch (error) { toast((error as Error).message, 'error'); } }
   async function printSummary() { try { await printCheckoutSummaryPdf(pdfData); } catch (error) { toast((error as Error).message, 'error'); } }
@@ -377,8 +365,8 @@ function CheckoutSummaryCard({ checkout, resident, ledger, canRecordRefund, canS
     {refundableRemainingPaise > 0 && <p className="checkout-policy-note">The remaining security deposit stays held until the 21-day checkout period ends. It can be refunded from {dateText(refundDeadline.toISOString())}; recording a refund updates the deposit ledger.</p>}
     <Table columns={['Charge', 'Period', 'Amount at checkout', 'Deposit applied', 'Remaining at checkout', 'Balance now', 'Status']} empty="No outstanding charges at checkout." rows={lines.map((charge: Json) => [charge.description, chargePeriodText(charge), money(charge.amountPaise), money(charge.appliedPaise), money(charge.remainingPaise), money(charge.currentBalancePaise), charge.currentBalancePaise === 0 ? 'PAID' : 'DUE / UNPAID'])} />
     {checkout.linkedRefunds?.length > 0 && <><h4>Deposit refund transactions</h4><Table columns={['Date', 'Amount', 'Method', 'Reference']} empty="No deposit refunds recorded." rows={checkout.linkedRefunds.map((refund: Json) => [dateText(refund.createdAt), money(refund.amountPaise), refund.paymentMethod, refund.reference || '—'])} /></>}
-    <div className="checkout-summary-actions"><button type="button" className="business-secondary" onClick={() => void downloadSummary()}><ArrowDownToLine size={15} /> Download summary</button><button type="button" className="business-secondary" onClick={() => void printSummary()}><Printer size={15} /> Print summary</button>{canSendReminder && settlementDuePaise > 0 && <button type="button" className="business-secondary" disabled={busy} onClick={() => void prepareDueReminder()}>{busy ? 'Preparing…' : 'Prepare due reminder'}</button>}{canRecordRefund && refundableRemainingPaise > 0 && (refundEligible ? <button type="button" className="business-primary" onClick={() => setRefundOpen((open) => !open)}>{refundOpen ? 'Close refund form' : 'Record deposit refund'}</button> : <button type="button" className="business-secondary" disabled>Refund available {dateText(refundDeadline.toISOString())}</button>)}</div>
-    {preparedDueReminder && <div className="checkout-due-reminder-preview"><p>{preparedDueReminder.message?.message}</p><div className="business-actions"><button type="button" className="business-primary" onClick={openDueReminder}>Open WhatsApp</button><button type="button" className="business-secondary" onClick={() => setPreparedDueReminder(null)}>Close preview</button></div></div>}
+    <div className="checkout-summary-actions"><button type="button" className="business-secondary" onClick={() => void downloadSummary()}><ArrowDownToLine size={15} /> Download summary</button><button type="button" className="business-secondary" onClick={() => void printSummary()}><Printer size={15} /> Print summary</button>{canSendReminder && settlementDuePaise > 0 && <button type="button" className="business-secondary" disabled={busy} onClick={prepareDueReminder}>Remind</button>}{canRecordRefund && refundableRemainingPaise > 0 && (refundEligible ? <button type="button" className="business-primary" onClick={() => setRefundOpen((open) => !open)}>{refundOpen ? 'Close refund form' : 'Record deposit refund'}</button> : <button type="button" className="business-secondary" disabled>Refund available {dateText(refundDeadline.toISOString())}</button>)}</div>
+    {dueReminderTarget && <ReminderModal target={dueReminderTarget} fixed onClose={() => setDueReminderTarget(null)} onSubmitted={onUpdated}/>}
     {refundOpen && <form className="business-form checkout-refund-form" onSubmit={(event) => void recordRefund(event)}><Field label="Refund amount (₹)"><input className={inputClass} name="amount" type="number" min="0.01" max={((checkout.refundableRemainingPaise ?? checkout.depositRetainedPaise) / 100).toFixed(2)} step="0.01" defaultValue={((checkout.refundableRemainingPaise ?? checkout.depositRetainedPaise) / 100).toFixed(2)} required /></Field><Field label="Refund method"><select className={inputClass} name="paymentMethod" defaultValue="CASH"><option value="CASH">Cash</option><option value="UPI">UPI</option><option value="BANK_TRANSFER">Bank transfer</option><option value="OTHER">Other</option></select></Field><Field label="Reference (optional)"><input className={inputClass} name="reference" maxLength={120} /></Field><Field label="Refund note"><input className={inputClass} name="reason" defaultValue={`Checkout deposit refund for ${resident.fullName}`} minLength={5} maxLength={500} required /></Field><div className="business-form-actions"><Button variant="primary" type="submit" disabled={busy}>{busy ? 'Recording…' : 'Record refund'}</Button></div></form>}
   </article>;
 }
@@ -620,14 +608,6 @@ function PaymentsByCategory({ propertyId, onReceipt, onReverse, onAllocate }: { 
   </section>;
 }
 
-export function MessagesPageLegacy() {
-  const [searchParams] = useSearchParams(); const propertyId = searchParams.get('propertyId') ?? ''; const requestedResidentId = searchParams.get('residentId') ?? ''; const requestedKind = searchParams.get('messageType') ?? 'RENT_REMINDER'; const history = useData<{ messages: Json[] }>(`/messages${propertyId ? `?propertyId=${propertyId}` : ''}`); const [residentId, setResidentId] = useState(requestedResidentId); const [kind, setKind] = useState(requestedKind); const [custom, setCustom] = useState(''); const [prepared, setPrepared] = useState<Json | null>(null); const [notice, setNotice] = useState(''); const autoPrepareKey = useRef('');
-  useEffect(() => { if (!requestedResidentId || autoPrepareKey.current === `${requestedResidentId}:${requestedKind}:${propertyId}`) return; autoPrepareKey.current = `${requestedResidentId}:${requestedKind}:${propertyId}`; setResidentId(requestedResidentId); setKind(requestedKind); void api.post<Json>('/messages/prepare', { residentId: requestedResidentId, ...(propertyId ? { propertyId } : {}), messageType: requestedKind, customMessage: '' }).then((result) => { setPrepared(result); setNotice('Preview ready. Review it before opening WhatsApp. No message has been sent.'); }).catch((error) => { setPrepared(null); setNotice((error as Error).message); }); }, [requestedResidentId, requestedKind, propertyId]);
-  async function prepare(e: FormEvent) { e.preventDefault(); try { setPrepared(await api.post('/messages/prepare', { residentId, ...(propertyId ? { propertyId } : {}), messageType: kind, customMessage: custom })); setNotice('Preview ready. No message has been sent.'); } catch (e) { setNotice((e as Error).message); } }
-  function openWhatsApp() { if (!prepared) return; window.open(prepared.whatsappUrl, '_blank', 'noopener,noreferrer'); void api.post(`/messages/${prepared.message._id}/opened`, {}).then(() => history.refresh()); setNotice('WhatsApp opened. Delivery must be completed manually in WhatsApp.'); }
-  return <><PageHeading eyebrow="OPERATIONS" title="Reminders & Messages" description="Prepare messages, review them, then open WhatsApp for manual sending." />{notice && <Notice>{notice}</Notice>}<form className="business-form" onSubmit={prepare}><Field label="Resident"><ResidentSearchSelect className={inputClass} value={residentId} onChange={setResidentId} required propertyId={propertyId} status="ACTIVE" placeholder="Search residents" /></Field><Field label="Message type"><select className={inputClass} value={kind} onChange={(e) => setKind(e.target.value)}><option value="RENT_REMINDER">Rent reminder</option><option value="OVERDUE">Overdue notice</option><option value="UTILITY">Utility reminder</option><option value="CUSTOM">Custom message</option></select></Field>{kind === 'CUSTOM' && <Field label="Message"><textarea className={inputClass} value={custom} onChange={(e) => setCustom(e.target.value)} rows={4} maxLength={4000} required /></Field>}<Submit><FileText size={15} /> Prepare preview</Submit></form>{prepared && <section className="business-panel"><h2>Preview</h2><p className="message-preview">{prepared.message.message}</p><button className="business-primary" onClick={openWhatsApp}><Send size={15} /> Open WhatsApp</button></section>}<section className="business-panel"><h2>Message history</h2><Table columns={['Prepared', 'Resident', 'Type', 'Status', 'Message']} empty="Prepared reminders will appear here." rows={(history.data?.messages ?? []).map((m) => [dateText(m.createdAt), m.residentId?.fullName ?? '—', m.messageType, m.status, <span className="message-cell">{m.message}</span>])} /></section></>;
-}
-
 type ReminderConversation = {
   key: string; residentId: string | null; name: string; phone: string;
   sent: number; submitted: number; failed: number; replies: number; lastSentAt: string | null;
@@ -644,78 +624,129 @@ function useReminderInbox(propertyId = '') {
     staleTime: 15_000, refetchInterval: 20_000,
   });
 }
+type ReminderTarget = { residentId: string; messageType: string; propertyId?: string; chargeId?: string; periodKey?: string; rentStatus?: string; customMessage?: string };
+type PreparedReminder = {
+  message: Json; whatsappUrl: string; gupshupEligible: boolean; whatsappConsent: Json;
+  previousReminder?: { status: string; at: string; sameCharge: boolean } | null;
+};
+function ReminderModal({ target, fixed = false, onClose, onSubmitted }: { target: ReminderTarget; fixed?: boolean; onClose: () => void; onSubmitted?: (residentId: string) => void }) {
+  const queryClient = useQueryClient();
+  const { toast } = useFeedback();
+  const [residentId, setResidentId] = useState(target.residentId);
+  const [kind, setKind] = useState(target.messageType);
+  const [custom, setCustom] = useState(target.customMessage ?? '');
+  const [prepared, setPrepared] = useState<PreparedReminder | null>(null);
+  const [busy, setBusy] = useState(fixed);
+  const [error, setError] = useState('');
+  const [consentSource, setConsentSource] = useState('');
+  const initialRequest = useRef<Promise<PreparedReminder> | null>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { closeButton.current?.focus(); }, []);
+  useEffect(() => {
+    if (!fixed) return;
+    let active = true;
+    initialRequest.current ??= api.post<PreparedReminder>('/messages/prepare', { ...target, customMessage: target.customMessage ?? '' });
+    void initialRequest.current.then((result) => { if (active) setPrepared(result); })
+      .catch((failure) => { if (active) setError((failure as Error).message); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [fixed, target]);
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) { if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [busy, onClose]);
+  async function preview(event?: FormEvent) {
+    event?.preventDefault(); setBusy(true); setError(''); setPrepared(null);
+    try {
+      setPrepared(await api.post<PreparedReminder>('/messages/prepare', fixed ? { ...target, customMessage: target.customMessage ?? '' } : { residentId, messageType: kind, ...(target.propertyId ? { propertyId: target.propertyId } : {}), customMessage: custom }));
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(false); }
+  }
+  function refresh() {
+    void queryClient.invalidateQueries({ queryKey: ['reminder-inbox'] });
+    void queryClient.invalidateQueries({ queryKey: ['reminder-thread'] });
+  }
+  async function send() {
+    if (busy || !prepared || prepared.message.status !== 'PREPARED') return;
+    setBusy(true); setError('');
+    try {
+      await api.post('/messages/' + prepared.message._id + '/send-gupshup', {});
+      refresh(); toast('Reminder submitted. Check Messages for delivery status.'); onSubmitted?.(residentId); onClose();
+    } catch (failure) { setError((failure as Error).message); setPrepared(null); refresh(); }
+    finally { setBusy(false); }
+  }
+  async function openManually() {
+    if (!prepared || busy) return;
+    setBusy(true); setError('');
+    window.open(prepared.whatsappUrl, '_blank', 'noopener,noreferrer');
+    try { await api.post('/messages/' + prepared.message._id + '/opened', {}); refresh(); toast('WhatsApp opened. Complete sending there.'); onSubmitted?.(residentId); onClose(); }
+    catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function saveConsent(status: 'OPTED_IN' | 'OPTED_OUT') {
+    if (!prepared || (status === 'OPTED_IN' && !consentSource)) return;
+    setBusy(true); setError('');
+    try {
+      await api.put('/residents/' + residentId + '/whatsapp-consent', { status, ...(status === 'OPTED_IN' ? { source: consentSource } : {}) });
+      setPrepared({ ...prepared, whatsappConsent: { ...prepared.whatsappConsent, status } });
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(false); }
+  }
+  const optedIn = prepared?.whatsappConsent?.status === 'OPTED_IN';
+  const previous = prepared?.previousReminder;
+  const previousStatus = previous?.status;
+  const warning = previous && (previousStatus === 'SUBMITTED' || previousStatus === 'SENDING'
+    ? 'A reminder is already awaiting delivery'
+    : previousStatus === 'OPENED_MANUALLY' ? 'A reminder was previously opened in WhatsApp' : 'A reminder was already sent');
+  return createPortal(<div className="dashboard-modal-backdrop reminder-modal-backdrop" onClick={(event) => { event.stopPropagation(); if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section className="dashboard-vacancy-modal reminder-preview-dialog" role="dialog" aria-modal="true" aria-label="Send payment reminder" onClick={(event) => event.stopPropagation()}>
+      <header className="dashboard-vacancy-modal-header"><div><h2>Send reminder</h2><p>Review the WhatsApp message before sending.</p></div><button ref={closeButton} type="button" className="dashboard-modal-close" disabled={busy} onClick={onClose} aria-label="Close reminder"><X size={18}/></button></header>
+      <div className="reminder-preview-content">
+        {!fixed && <form onSubmit={(event) => void preview(event)}><fieldset className="reminder-compose-form" disabled={busy}>
+          <Field label="Resident"><ResidentSearchSelect className={inputClass} value={residentId} onChange={(value) => { setResidentId(value); setPrepared(null); setError(''); }} propertyId={target.propertyId} required placeholder="Choose resident" /></Field>
+          <Field label="Message type"><select className={inputClass} value={kind} onChange={(event) => { setKind(event.target.value); setPrepared(null); }}><option value="RENT_REMINDER">Rent reminder</option><option value="OVERDUE">Overdue notice</option><option value="UTILITY">Utility reminder</option><option value="BALANCE">Outstanding balance</option><option value="CUSTOM">Custom message</option></select></Field>
+          {kind === 'CUSTOM' && <Field label="Message"><textarea className={inputClass} rows={3} value={custom} onChange={(event) => { setCustom(event.target.value); setPrepared(null); }} required maxLength={4000}/></Field>}
+          {!prepared && <button className="business-secondary" type="submit" disabled={busy || !residentId}>Preview message</button>}
+        </fieldset></form>}
+        {busy && !prepared && <p role="status">Preparing reminder...</p>}
+        {error && <Notice tone="error">{error}</Notice>}
+        {prepared && <>
+          {previous && <div className="reminder-send-warning" role="alert"><b>{warning}{previous.sameCharge ? ' for this charge or billing period' : ' to this resident'}.</b><span>{new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(previous.at))} · You can send another reminder if needed.</span></div>}
+          <p className="message-preview">{prepared.message.message}</p>
+          {prepared.gupshupEligible && <details className="reminder-consent" open={!optedIn || undefined}><summary>{optedIn ? 'WhatsApp consent recorded' : 'WhatsApp consent required'}</summary><p>Record consent only if the resident has agreed to receive WhatsApp reminders.</p>{!optedIn ? <div className="reminder-consent-controls"><Field label="Consent source"><select className={inputClass} value={consentSource} onChange={(event) => setConsentSource(event.target.value)}><option value="">Choose source</option><option value="SIGNED_FORM">Signed form</option><option value="IN_PERSON">In person</option><option value="DIGITAL">Digital request</option><option value="OTHER">Other documented consent</option></select></Field><button type="button" className="business-secondary" disabled={busy || !consentSource} onClick={() => void saveConsent('OPTED_IN')}>Record opt-in</button></div> : <button type="button" className="business-link" disabled={busy} onClick={() => void saveConsent('OPTED_OUT')}>Withdraw consent</button>}</details>}
+          {!prepared.gupshupEligible && <small className="reminder-count">This message can be sent manually through WhatsApp.</small>}
+        </>}
+        {fixed && !busy && !prepared && <button type="button" className="business-secondary" onClick={() => void preview()}>Try again</button>}
+      </div>
+      <footer className="reminder-modal-actions"><button type="button" className="business-secondary" disabled={busy} onClick={onClose}>Cancel</button>{prepared && <><button type="button" className="business-secondary" disabled={busy} onClick={() => void openManually()}>Open WhatsApp</button>{prepared.gupshupEligible && <button type="button" className="business-primary" disabled={busy || !optedIn} onClick={() => void send()}><Send size={15}/> {busy ? 'Sending...' : previous ? 'Send again' : 'Send reminder'}</button>}</>}</footer>
+    </section>
+  </div>, document.body);
+}
 function ReminderLink({ residentId, propertyId, status, kind = 'RENT', chargeId, periodKey, prepare = true, className = 'business-link' }: {
   residentId?: string; propertyId?: string; status?: string; kind?: string; chargeId?: string; periodKey?: string;
   prepare?: boolean; className?: string;
 }) {
   const { state } = useAuth();
   const inbox = useReminderInbox();
-  const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [prepared, setPrepared] = useState<Json | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) setOpen(false); };
-    window.addEventListener('keydown', close);
-    return () => window.removeEventListener('keydown', close);
-  }, [open, busy]);
+  const [target, setTarget] = useState<ReminderTarget | null>(null);
   if (!residentId || state.status !== 'authenticated') return null;
   const { role, permissions } = state.user;
   if (role !== 'SUPER_ADMIN' && !permissions.includes('messages:read')) return null;
   const canSend = role === 'SUPER_ADMIN' || permissions.includes('messages:send');
   const messageType = kind === 'UTILITY' ? 'UTILITY' : kind !== 'RENT' ? 'BALANCE' : status === 'OVERDUE' ? 'OVERDUE' : 'RENT_REMINDER';
-  const params = new URLSearchParams({ residentId, messageType });
-  if (propertyId) params.set('propertyId', propertyId);
-  if (chargeId) params.set('chargeId', chargeId);
-  if (kind === 'RENT' && periodKey && /^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey)) params.set('periodKey', periodKey);
-  if (status === 'DUE_GRACE') params.set('rentStatus', status);
-  const conversationParams = new URLSearchParams(params);
-  conversationParams.set('view', 'conversation');
-  const conversationUrl = '/messages?' + conversationParams;
   const summary = inbox.data?.conversations.find((entry) => entry.residentId === residentId);
   const linkedCount = chargeId ? summary?.chargeSent[chargeId] : periodKey ? summary?.periodSent[periodKey] : undefined;
-  function refresh() {
-    void queryClient.invalidateQueries({ queryKey: ['reminder-inbox'] });
-    void queryClient.invalidateQueries({ queryKey: ['reminder-thread'] });
-  }
-  async function preview() {
-    setOpen(true); setBusy(true); setError(''); setPrepared(null);
-    try { setPrepared(await api.post<Json>('/messages/prepare', { ...Object.fromEntries(params), customMessage: '' })); }
-    catch (failure) { setError((failure as Error).message); }
-    finally { setBusy(false); }
-  }
-  async function send() {
-    if (!prepared || prepared.message.status !== 'PREPARED') return;
-    setBusy(true); setError('');
-    try {
-      const result = await api.post<Json>('/messages/' + prepared.message._id + '/send-gupshup', {});
-      setPrepared({ ...prepared, message: result.message });
-    } catch (failure) { setError((failure as Error).message); setPrepared(null); }
-    finally { setBusy(false); refresh(); }
-  }
-  async function openManually() {
-    if (!prepared) return;
-    window.open(prepared.whatsappUrl, '_blank', 'noopener,noreferrer');
-    try { await api.post('/messages/' + prepared.message._id + '/opened', {}); setPrepared(null); refresh(); }
-    catch (failure) { setError((failure as Error).message); }
+  const conversationParams = new URLSearchParams({ residentId, view: 'conversation' });
+  if (propertyId) conversationParams.set('propertyId', propertyId);
+  function openReminder() {
+    setTarget({ residentId: residentId!, messageType, ...(propertyId ? { propertyId } : {}), ...(chargeId ? { chargeId } : {}), ...(kind === 'RENT' && periodKey && /^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey) ? { periodKey } : {}), ...(status === 'DUE_GRACE' ? { rentStatus: status } : {}) });
   }
   return <span className="reminder-row-control">
-    {prepare && canSend ? <button type="button" className={className} onClick={() => void preview()}>Remind</button> : <Link className={className} to={conversationUrl}>Messages</Link>}
-    {inbox.data && <Link className="reminder-count" to={conversationUrl} title="All-time confirmed reminders sent to this resident">{summary?.sent ?? 0} sent{(chargeId || periodKey) && ` ? ${linkedCount ?? 0} linked`}{Boolean(summary?.submitted) && ` ? ${summary!.submitted} pending`}{Boolean(summary?.replies) && ` ? ${summary!.replies} ${summary!.replies === 1 ? 'reply' : 'replies'}`}</Link>}
+    {prepare && canSend ? <button type="button" className={className} onClick={openReminder}>Remind</button> : <Link className={className} to={'/messages?' + conversationParams}>Messages</Link>}
+    {inbox.data && <small className="reminder-count" title={linkedCount === undefined ? 'Confirmed reminders sent to this resident' : `${linkedCount} linked to this bill or period`}>{summary?.sent ?? 0} sent{Boolean(summary?.submitted) && ` · ${summary!.submitted} pending`}</small>}
     {inbox.isError && <small className="reminder-count">Count unavailable</small>}
-    {open && createPortal(<div className="dashboard-modal-backdrop" onClick={(event) => { event.stopPropagation(); if (event.target === event.currentTarget && !busy) setOpen(false); }}><section className="dashboard-vacancy-modal dashboard-action-modal reminder-preview-dialog" role="dialog" aria-modal="true" aria-label="Send payment reminder" onClick={(event) => event.stopPropagation()}>
-      <header className="whatsapp-inbox-thread-header"><h2>Send payment reminder</h2><button type="button" className="business-secondary" disabled={busy} onClick={() => setOpen(false)} aria-label="Close reminder"><X size={18}/></button></header>
-      <div className="reminder-preview-content">
-      <p className="reminder-count">{summary?.sent ?? 0} confirmed sent to this resident{summary?.lastSentAt ? ' ? Last sent ' + dateText(summary.lastSentAt) : ''}.</p>
-      {error && <Notice tone="error">{error}</Notice>}
-      {busy && !prepared && <p role="status">Preparing reminder?</p>}
-      {prepared && <><p className="message-preview">{prepared.message.message}</p>{prepared.message.status === 'PREPARED' ? <><div className="business-actions"><button type="button" className="business-primary" disabled={busy || !prepared.gupshupEligible || prepared.whatsappConsent?.status !== 'OPTED_IN'} onClick={() => void send()}><Send size={15}/> {busy ? 'Sending?' : 'Send using Gupshup'}</button><button type="button" className="business-secondary" disabled={busy} onClick={() => void openManually()}>Open WhatsApp manually</button></div>{prepared.whatsappConsent?.status !== 'OPTED_IN' && <p>Record the resident?s WhatsApp consent in their conversation before sending through Gupshup.</p>}{!prepared.gupshupEligible && <p>Only rent reminders currently have an approved WhatsApp template.</p>}</> : <Notice tone="success">Reminder submitted. Delivery status will update in the conversation.</Notice>}</>}
-      {!busy && !prepared && <button type="button" className="business-secondary" onClick={() => void preview()}>Prepare again</button>}
-      <div className="business-actions"><Link className="business-link" to={conversationUrl}>Open conversation</Link><button type="button" className="business-secondary" disabled={busy} onClick={() => setOpen(false)}>Done</button></div>
-      </div>
-    </section></div>, document.body)}
+    {target && <ReminderModal target={target} fixed onClose={() => setTarget(null)}/>}
   </span>;
 }
 
@@ -725,32 +756,17 @@ export function MessagesPage() {
   const canSend = state.status === 'authenticated' && (state.user.role === 'SUPER_ADMIN' || state.user.permissions.includes('messages:send'));
   const propertyId = searchParams.get('propertyId') ?? '';
   const requestedResidentId = searchParams.get('residentId') ?? '';
-  const requestedKind = searchParams.get('messageType') ?? 'RENT_REMINDER';
-  const chargeId = searchParams.get('chargeId') ?? '';
-  const periodKey = searchParams.get('periodKey') ?? '';
-  const rentStatus = searchParams.get('rentStatus') ?? '';
-  const conversationOnly = searchParams.get('view') === 'conversation';
   const history = useReminderInbox(propertyId);
   const queryClient = useQueryClient();
   const refreshHistory = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['reminder-inbox'] });
     void queryClient.invalidateQueries({ queryKey: ['reminder-thread'] });
   }, [queryClient]);
-  const [residentId, setResidentId] = useState(requestedResidentId);
-  const [kind, setKind] = useState(requestedKind);
-  const [custom, setCustom] = useState('');
-  const [prepared, setPrepared] = useState<Json | null>(null);
-  const [notice, setNotice] = useState('');
-  const [consentSource, setConsentSource] = useState('');
-  const [busy, setBusy] = useState(false);
   const [thread, setThread] = useState(requestedResidentId);
   const [query, setQuery] = useState('');
   const [repliesOnly, setRepliesOnly] = useState(false);
-  const [composing, setComposing] = useState(Boolean(requestedResidentId) && !conversationOnly);
-  const [preparing, setPreparing] = useState(false);
+  const [target, setTarget] = useState<ReminderTarget | null>(null);
   const threadView = useRef<HTMLDivElement>(null);
-  const autoPreview = useRef<{ key: string; request: Promise<Json> } | null>(null);
-  const consent = useData<{ consent: Json }>('/residents/' + residentId + '/whatsapp-consent', Boolean(residentId));
   const threadQuery = useInfiniteQuery({
     queryKey: ['reminder-thread', state.status === 'authenticated' ? state.user.id : '', propertyId, thread],
     queryFn: ({ pageParam }) => {
@@ -765,69 +781,9 @@ export function MessagesPage() {
     refetchInterval: 20_000,
   });
 
-  useEffect(() => {
-    if (!requestedResidentId) return;
-    let active = true;
-    setResidentId(requestedResidentId);
-    setThread(requestedResidentId);
-    setKind(requestedKind);
-    setComposing(canSend && !conversationOnly);
-    setPrepared(null);
-    setNotice('');
-    if (conversationOnly || !canSend) { setPreparing(false); return; }
-    setPreparing(true);
-    const key = JSON.stringify([requestedResidentId, requestedKind, propertyId, chargeId, periodKey, rentStatus]);
-    if (autoPreview.current?.key !== key) {
-      autoPreview.current = { key, request: api.post<Json>('/messages/prepare', { residentId: requestedResidentId, ...(propertyId ? { propertyId } : {}), ...(chargeId ? { chargeId } : {}), ...(periodKey ? { periodKey } : {}), ...(rentStatus ? { rentStatus } : {}), messageType: requestedKind, customMessage: '' }) };
-    }
-    void autoPreview.current.request
-      .then((result) => { if (active) { setPrepared(result); refreshHistory(); } })
-      .catch((error) => { if (active) setNotice((error as Error).message); })
-      .finally(() => { if (active) setPreparing(false); });
-    return () => { active = false; };
-  }, [requestedResidentId, requestedKind, propertyId, chargeId, periodKey, rentStatus, conversationOnly, canSend, refreshHistory]);
-
-  async function prepare(event: FormEvent) {
-    event.preventDefault(); setNotice('');
-    setPreparing(true);
-    const linked = residentId === requestedResidentId && kind === requestedKind;
-    try {
-      setPrepared(await api.post('/messages/prepare', { residentId, ...(propertyId ? { propertyId } : {}), ...(linked && chargeId ? { chargeId } : {}), ...(linked && periodKey ? { periodKey } : {}), ...(linked && rentStatus ? { rentStatus } : {}), messageType: kind, customMessage: custom }));
-      setThread(residentId);
-      refreshHistory();
-    } catch (error) { setPrepared(null); setNotice((error as Error).message); } finally { setPreparing(false); }
-  }
-  async function saveConsent(status: 'OPTED_IN' | 'OPTED_OUT') {
-    if (!residentId) return;
-    if (status === 'OPTED_IN' && !consentSource) { setNotice('Choose how the resident gave consent first.'); return; }
-    setBusy(true); setNotice('');
-    try {
-      await api.put('/residents/' + residentId + '/whatsapp-consent', { status, ...(status === 'OPTED_IN' ? { source: consentSource } : {}) });
-      consent.refresh(); setNotice(status === 'OPTED_IN' ? 'WhatsApp consent recorded.' : 'WhatsApp consent withdrawn.');
-    } catch (error) { setNotice((error as Error).message); } finally { setBusy(false); }
-  }
-  async function sendGupshup() {
-    if (!prepared?.message?._id) return;
-    setBusy(true); setNotice('');
-    try {
-      const result = await api.post<Json>('/messages/' + prepared.message._id + '/send-gupshup', {});
-      setPrepared((current) => current ? { ...current, message: result.message } : current);
-      setNotice('Reminder submitted to Gupshup. Delivery status will update when its callback arrives.'); refreshHistory();
-    } catch (error) {
-      setPrepared((current) => current ? { ...current, message: { ...current.message, status: 'FAILED' } } : current);
-      setNotice((error as Error).message);
-    } finally { setBusy(false); refreshHistory(); }
-  }
-  function openWhatsApp() {
-    if (!prepared) return;
-    window.open(prepared.whatsappUrl, '_blank', 'noopener,noreferrer');
-    void api.post('/messages/' + prepared.message._id + '/opened', {}).then(() => refreshHistory());
-    setNotice('WhatsApp opened. Complete sending manually in WhatsApp.');
-  }
-
-  const optedIn = consent.data?.consent?.status === 'OPTED_IN';
+  useEffect(() => { if (requestedResidentId) setThread(requestedResidentId); }, [requestedResidentId]);
   const entries = (threadQuery.data?.pages ?? []).flatMap((page) => [
-    ...page.messages.map((message) => ({ message, incoming: false, time: String(message.sentAt ?? message.openedAt ?? message.createdAt) })),
+    ...page.messages.filter((message) => message.status !== 'PREPARED').map((message) => ({ message, incoming: false, time: String(message.sentAt ?? message.openedAt ?? message.createdAt) })),
     ...page.replies.map((message) => ({ message, incoming: true, time: String(message.receivedAt) })),
   ]);
   const uniqueEntries = [...new Map(entries.map((entry) => [`${entry.incoming}:${entry.message._id}`, entry])).values()].sort((a, b) => a.time.localeCompare(b.time));
@@ -841,19 +797,11 @@ export function MessagesPage() {
     (!repliesOnly || conversation.replies > 0) &&
     (conversation.name + ' ' + conversation.phone).toLowerCase().includes(query.trim().toLowerCase()));
   const totals = conversations.reduce((total, conversation) => ({ sent: total.sent + conversation.sent, submitted: total.submitted + conversation.submitted, failed: total.failed + conversation.failed, replies: total.replies + conversation.replies }), { sent: 0, submitted: 0, failed: 0, replies: 0 });
-  function chooseConversation(key: string) {
-    setThread(key);
-    setResidentId(key.startsWith('phone:') ? '' : key);
-    setKind('RENT_REMINDER');
-    setPrepared(null);
-    setCustom('');
-    setConsentSource('');
-    setNotice('');
-    setComposing(false);
-  }
+  function chooseConversation(key: string) { setThread(key); }
+  function newReminder(residentId = '') { setTarget({ residentId, messageType: 'RENT_REMINDER', ...(propertyId ? { propertyId } : {}) }); }
   return <>
-    <PageHeading eyebrow="OPERATIONS" title="Reminders & Messages" description="See resident replies, review delivery, and send payment reminders."
-      action={canSend ? <button type="button" className="business-primary" disabled={busy || preparing} onClick={() => { chooseConversation(''); setComposing(true); }}><Plus size={15}/> New reminder</button> : undefined} />
+    <PageHeading eyebrow="OPERATIONS" title="Reminders & Messages" description="Track sent reminders, delivery status and resident replies."
+      action={canSend ? <button type="button" className="business-primary" onClick={() => newReminder()}><Plus size={15}/> New reminder</button> : undefined} />
     {history.data && <div className="whatsapp-inbox-statistics">{[["Confirmed sent", totals.sent], ["Awaiting delivery status", totals.submitted], ["Failed", totals.failed], ["Resident replies", totals.replies]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>}
     <div className="whatsapp-inbox">
       <aside className="whatsapp-inbox-sidebar" aria-label="Conversations">
@@ -865,9 +813,9 @@ export function MessagesPage() {
             {!visibleConversations.length && <p>{query || repliesOnly ? 'No conversations match.' : 'Resident conversations will appear here.'}</p>}
             {visibleConversations.map((conversation) => {
               const { key, latest } = conversation;
-              return <button type="button" className="whatsapp-inbox-person" aria-pressed={thread === key} disabled={busy || preparing} key={key} onClick={() => chooseConversation(key)}>
+              return <button type="button" className="whatsapp-inbox-person" aria-pressed={thread === key} key={key} onClick={() => chooseConversation(key)}>
                 <span className="whatsapp-inbox-avatar"><Users size={17}/></span>
-                <span><b>{conversation.name || conversation.phone}</b><small>{latest.incoming ? 'Reply: ' : ''}{latest.text}</small><small>{conversation.sent} sent ? {conversation.replies} replies{conversation.failed > 0 ? ` ? ${conversation.failed} failed` : ''}</small></span>
+                <span><b>{conversation.name || conversation.phone}</b><small>{latest.incoming ? 'Reply: ' : ''}{latest.text}</small><small>{conversation.sent} sent · {conversation.replies} replies{conversation.failed > 0 ? ` · ${conversation.failed} failed` : ''}</small></span>
                 <time dateTime={latest.time}>{dateText(latest.time)}</time>
               </button>;
             })}
@@ -876,11 +824,11 @@ export function MessagesPage() {
       </aside>
       <section className="whatsapp-inbox-main" aria-label="Message thread">
         <header className="whatsapp-inbox-thread-header">
-          <div><h2>{active?.name || active?.phone || (composing ? 'Prepare a reminder' : 'Message thread')}</h2>{active && <small>{active.phone} ? {active.sent} sent ? {active.submitted} pending ? {active.failed} failed ? {active.replies} replies</small>}</div>
-          {canSend && residentId && !composing && <button type="button" className="business-secondary" onClick={() => setComposing(true)}><Plus size={15}/> Prepare reminder</button>}
+          <div><h2>{active?.name || active?.phone || 'Message thread'}</h2>{active && <small>{active.phone} · {active.sent} sent · {active.submitted} pending · {active.failed} failed · {active.replies} replies</small>}</div>
+          {canSend && thread && !thread.startsWith('phone:') && <button type="button" className="business-secondary" onClick={() => newReminder(thread)}><Plus size={15}/> Remind</button>}
         </header>
         {thread ? <div className="whatsapp-inbox-thread" aria-label="Conversation messages" ref={threadView}>
-          {threadQuery.isPending && <p role="status">Loading messages?</p>}
+          {threadQuery.isPending && <p role="status">Loading messages...</p>}
           {threadQuery.error && <Notice tone="error">{threadQuery.error.message}</Notice>}
           {threadQuery.hasNextPage && <button type="button" className="business-secondary" disabled={threadQuery.isFetchingNextPage} onClick={() => void threadQuery.fetchNextPage()}>Load older messages</button>}
           {threadQuery.isSuccess && !uniqueEntries.length && <p>No sent messages or replies yet.</p>}
@@ -890,37 +838,10 @@ export function MessagesPage() {
             <small><time dateTime={time}>{new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(time))}</time>{!incoming && message.status && <span>{String(message.status).replaceAll('_', ' ')}</span>}</small>
             {message.providerError && <p className="whatsapp-inbox-error">{message.providerError}</p>}
           </article>)}
-        </div> : !composing && <div className="whatsapp-inbox-empty"><EmptyState title="Choose a conversation" body="Read incoming replies and check the status of reminders." /></div>}
-        {composing && canSend && <div className="whatsapp-inbox-composer">
-    {notice && <Notice tone={/failed|error|not configured|choose|not opted/i.test(notice) ? 'error' : 'success'}>{notice}</Notice>}
-    <form className="business-form" onSubmit={prepare}>
-      <fieldset disabled={preparing || busy} className="whatsapp-inbox-fields">
-      <Field label="Resident"><ResidentSearchSelect className={inputClass} value={residentId} onChange={(value) => { setResidentId(value); setThread(value); setPrepared(null); setConsentSource(''); setNotice(''); }} required propertyId={propertyId} placeholder="Search residents" /></Field>
-      <Field label="Message type"><select className={inputClass} value={kind} onChange={(event) => { setKind(event.target.value); setPrepared(null); }}><option value="RENT_REMINDER">Rent reminder</option><option value="OVERDUE">Overdue notice</option><option value="UTILITY">Utility reminder</option><option value="BALANCE">Outstanding balance</option><option value="CUSTOM">Custom message</option></select></Field>
-      {kind === 'CUSTOM' && <Field label="Message"><textarea className={inputClass} value={custom} onChange={(event) => setCustom(event.target.value)} rows={4} maxLength={4000} required /></Field>}
-      <Submit><FileText size={15} /> {preparing ? 'Preparing…' : 'Prepare preview'}</Submit>
-      </fieldset>
-    </form>
-    {residentId && <section className="business-panel whatsapp-consent-panel">
-      <h2>WhatsApp consent</h2><p>Only record opt-in after the resident has actually agreed to receive WhatsApp reminders. Keep the signed form or other evidence in your records.</p>
-      <div className="whatsapp-consent-controls">
-        <Field label="Consent recorded via"><select className={inputClass} value={consentSource} onChange={(event) => setConsentSource(event.target.value)}><option value="">Choose source</option><option value="SIGNED_FORM">Signed consent form</option><option value="IN_PERSON">In person</option><option value="DIGITAL">Digital request</option><option value="OTHER">Other documented consent</option></select></Field>
-        <span className={'business-status ' + (optedIn ? 'status-active' : '')}>Current status: {consent.data?.consent?.status ?? (consent.error ? 'Unavailable' : 'Loading')}</span>
-        <button type="button" className="business-secondary" disabled={busy || !consentSource || optedIn} onClick={() => void saveConsent('OPTED_IN')}>Record opt-in</button>
-        <button type="button" className="business-secondary" disabled={busy || !optedIn} onClick={() => void saveConsent('OPTED_OUT')}>Withdraw consent</button>
-      </div>
-    </section>}
-    {prepared && <section className="business-panel"><h2>Preview</h2><p className="message-preview">{prepared.message.message}</p>
-      <div className="business-actions">
-        <button type="button" className="business-primary" disabled={busy || !prepared.gupshupEligible || !optedIn || prepared.message.status !== 'PREPARED'} onClick={() => void sendGupshup()}><Send size={15} /> {prepared.message.status === 'SUBMITTED' ? 'Submitted to Gupshup' : busy ? 'Sending…' : 'Send using Gupshup'}</button>
-        <button type="button" className="business-secondary" disabled={busy || prepared.message.status !== 'PREPARED'} onClick={openWhatsApp}><Send size={15} /> Open WhatsApp manually</button>
-      </div>
-      {!optedIn && <p>Gupshup sending is disabled until consent is recorded for this resident.</p>}
-      {!prepared.gupshupEligible && <p>This message type does not match the approved Gupshup rent reminder template.</p>}
-    </section>}
-        </div>}
+        </div> : <div className="whatsapp-inbox-empty"><EmptyState title="Choose a conversation" body="Read incoming replies and check the status of reminders." /></div>}
       </section>
     </div>
+    {target && <ReminderModal target={target} onClose={() => setTarget(null)} onSubmitted={setThread}/>}
   </>;
 }
 

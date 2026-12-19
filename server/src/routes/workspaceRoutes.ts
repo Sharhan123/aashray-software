@@ -24,7 +24,7 @@ import { billingCycleStartDate, billingDayForDate, periodKeyFor } from '../servi
 import { businessMonthRange, classifyRentCharge, rentChargeMongoFilter, summarizeRentCharges } from '../services/rentStatus.js';
 import { residentIsInScope, scopedResidentIds, scopedRoomIds } from '../middleware/propertyAccess.js';
 import { normalizeWhatsAppRecipient, sendGupshupRentTemplate } from '../services/whatsapp/GupshupGateway.js';
-import { reminderConversations } from '../services/whatsapp/reminderHistory.js';
+import { previousReminder, reminderConversations } from '../services/whatsapp/reminderHistory.js';
 
 const router = Router(); router.use(requireAuth);
 const legacyRentReminderTemplate = 'Hello {residentName}, there is a rent due of {amount} from Aashray Paying Guest for {month}. Please pay it within 5 days of the due date ({dueDate}). Thank you.';
@@ -409,10 +409,11 @@ router.post('/messages/prepare', requirePermission('messages:send'), asyncHandle
     }
   }
   if (!message) return res.status(422).json({ error: 'Enter a message to prepare.' });
+  const previous = await previousReminder(resident._id, reminderChargeIds, templateParams, message);
   const log = await MessageLog.create({ residentId: resident._id, authorId: req.user!.id, recipient: resident.mobile, messageType: data.messageType, message, deliveryMechanism: 'WHATSAPP_CLICK_TO_CHAT', status: 'PREPARED', templateParams, chargeIds: reminderChargeIds, periodKeys: reminderPeriodKeys });
   let phone = '';
   try { phone = normalizeWhatsAppRecipient(resident.mobile); } catch { phone = resident.mobile.replace(/\D/g, '').replace(/^0+/, ''); if (phone.length === 10) phone = `91${phone}`; }
-  return res.status(201).json({ message: log, whatsappUrl: `https://wa.me/${phone}?text=${encodeURIComponent(message)}`, gupshupEligible: templateParams.length === 6, whatsappConsent: resident.whatsappConsent ?? { status: 'UNKNOWN' } });
+  return res.status(201).json({ message: log, previousReminder: previous, whatsappUrl: `https://wa.me/${phone}?text=${encodeURIComponent(message)}`, gupshupEligible: templateParams.length === 6, whatsappConsent: resident.whatsappConsent ?? { status: 'UNKNOWN' } });
 }));
 
 router.post('/messages/:id/send-gupshup', requirePermission('messages:send'), asyncHandler(async (req, res) => {

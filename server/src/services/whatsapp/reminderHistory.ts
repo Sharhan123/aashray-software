@@ -24,6 +24,25 @@ const countIf = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } })
 const isReminder = { $in: ['$messageType', ['RENT_REMINDER', 'OVERDUE', 'UTILITY', 'BALANCE']] };
 const sentReminder = { $and: [isReminder, { $in: ['$status', SENT] }] };
 
+// A preview is not a send. Look up the most recent real attempt, including older
+// records created before messages stored their charge IDs.
+export async function previousReminder(residentId: Types.ObjectId, chargeIds: Types.ObjectId[], templateParams: string[], message: string) {
+  const scope = {
+    residentId,
+    status: { $in: [...SENT, 'SUBMITTED', 'SENDING', 'OPENED_MANUALLY'] },
+    messageType: { $in: ['RENT_REMINDER', 'OVERDUE', 'UTILITY', 'BALANCE', 'CUSTOM'] },
+  };
+  const sameCharge = [
+    ...(chargeIds.length ? [{ chargeIds: { $in: chargeIds } }] : []),
+    ...(templateParams.length === 6 ? [{ 'templateParams.2': templateParams[2], 'templateParams.3': templateParams[3] }] : []),
+    { message },
+  ];
+  const latest = (filter: Record<string, unknown>) => MessageLog.findOne(filter).sort({ createdAt: -1, _id: -1 }).select('status sentAt openedAt createdAt').lean();
+  const [matching, recent] = await Promise.all([latest({ ...scope, $or: sameCharge }), latest(scope)]);
+  const previous = matching ?? recent;
+  return previous ? { status: previous.status, at: previous.sentAt ?? previous.openedAt ?? previous.createdAt, sameCharge: Boolean(matching) } : null;
+}
+
 export async function reminderConversations(scopeIds: Types.ObjectId[] | null) {
   const scope = scopeIds === null ? {} : { residentId: { $in: scopeIds } };
   const [outgoing, incoming] = await Promise.all([

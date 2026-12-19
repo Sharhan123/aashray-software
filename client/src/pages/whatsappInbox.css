@@ -54,10 +54,27 @@
 }
 .reminder-row-control { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .reminder-count { color: var(--ui-muted, #64778a); font-size: .75rem; line-height: 1.35; font-weight: 500; overflow-wrap: anywhere; }
-a.reminder-count:hover { text-decoration: underline; }
-.reminder-preview-dialog { max-width: 680px; }
-.reminder-preview-content { padding: 18px; display: grid; gap: 14px; }
-.reminder-preview-content .message-preview { margin: 0; white-space: pre-wrap; }
+.reminder-preview-dialog { width: min(100%, 600px); color: #22324e; }
+.reminder-preview-dialog > header { flex-shrink: 0; padding: 16px 20px; }
+.reminder-preview-content { padding: 18px 20px; display: grid; gap: 12px; overflow-y: auto; min-height: 0; }
+.reminder-preview-content .message-preview { margin: 0; white-space: pre-wrap; padding: 14px; font-size: .9rem; line-height: 1.55; background: #f5f7fa; border-radius: 10px; overflow-wrap: anywhere; }
+.reminder-send-warning { display: grid; gap: 5px; padding: 12px 14px; border-radius: 9px; border: 1px solid #e8c77c; background: #fff5df; color: #885407; font-size: .86rem; }
+.reminder-modal-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; flex-shrink: 0; padding: 14px 20px; border-top: 1px solid #dce6ed; }
+.reminder-compose-form { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.reminder-consent { font-size: .85rem; color: #65788a; }
+.reminder-consent summary { cursor: pointer; font-weight: 600; }
+.reminder-consent p { margin: 8px 0; }
+.reminder-consent-controls { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.reminder-consent-controls > label { flex: 1; min-width: 155px; }
+html[data-theme="dark"] .reminder-preview-dialog { background: #151e28; border-color: #2b3947; color: #e8edf3; }
+html[data-theme="dark"] .reminder-preview-dialog h2 { color: #edf3f8; }
+html[data-theme="dark"] .reminder-preview-dialog header p, html[data-theme="dark"] .reminder-consent { color: #a1b1bf; }
+html[data-theme="dark"] .reminder-preview-content .message-preview { background: #202c38; color: #e8edf3; }
+html[data-theme="dark"] .reminder-send-warning { background: #3d3019; border-color: #705a31; color: #f3ce7c; }
+html[data-theme="dark"] .reminder-modal-actions, html[data-theme="dark"] .reminder-preview-dialog > header { border-color: #2b3947; }
+html[data-theme="dark"] .reminder-preview-dialog .business-secondary, html[data-theme="dark"] .reminder-preview-dialog .dashboard-modal-close, html[data-theme="dark"] .reminder-preview-dialog .business-input { background: #202c38; border-color: #3a4c5c; color: #e8edf3; }
+@media (max-width: 620px) { .reminder-modal-actions > button { flex: 1 1 auto; } .reminder-preview-content { padding: 14px; } }
+
 .whatsapp-inbox-statistics { display: grid; grid-template-columns: repeat(auto-fit,minmax(155px,1fr)); gap: 12px; margin-bottom: 16px; }
 .whatsapp-inbox-statistics > div { display: grid; gap: 6px; background: var(--ui-surface,#fff); color: var(--ui-text,#20334b); border: 1px solid var(--ui-line,#dce6ed); border-radius: 12px; padding: 14px; }
 .whatsapp-inbox-statistics strong { font-size: 1.5rem; }
