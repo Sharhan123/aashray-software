@@ -1,11 +1,10 @@
+import { invalidateToken, sharedToken, TokenLimitError } from './sharedToken.js';
+
 const GUPSHUP_API = 'https://api.gupshup.io';
 const DEFAULT_APP_ID = 'b974405f-ca60-4ced-9d52-3e0dbe2cfba8';
 const DEFAULT_APP_NAME = 'aashray777';
 const DEFAULT_SOURCE_NUMBER = '919737326777';
 const DEFAULT_TEMPLATE_ID = '1d799a14-8fa3-4acf-9f19-6ff37078b816';
-
-type CatCache = { token: string; expiresAt: number };
-let catCache: CatCache | null = null;
 
 function gupshupConfig() {
   const customerSecret = process.env.GUPSHUP_CUSTOMER_SECRET?.trim();
@@ -19,14 +18,13 @@ function gupshupConfig() {
   };
 }
 
-async function customerAppToken(): Promise<string> {
-  const config = gupshupConfig();
-  if (catCache && catCache.expiresAt > Date.now() + 5 * 60_000) return catCache.token;
+async function issueToken(config: ReturnType<typeof gupshupConfig>) {
   const response = await fetch(`${GUPSHUP_API}/wa/app/${encodeURIComponent(config.appId)}/auth/app-token`, {
     method: 'POST',
     headers: { 'X-Customer-Secret': config.customerSecret },
     signal: AbortSignal.timeout(12_000),
   });
+  if (response.status === 409) throw new TokenLimitError();
   const responseText = await response.text();
   let payload: { token?: string; expiresAt?: string; message?: string; error?: string; details?: string } = {};
   try { payload = JSON.parse(responseText) as typeof payload; } catch { /* Keep non-JSON provider errors readable below. */ }
@@ -38,9 +36,14 @@ async function customerAppToken(): Promise<string> {
     const safeReason = providerReason?.split(config.customerSecret).join('[redacted]');
     throw new Error(`Gupshup token request failed (${response.status})${safeReason ? `: ${safeReason}` : '.'}`);
   }
-  const expiresAt = payload.expiresAt ? Date.parse(payload.expiresAt) : Date.now() + 23 * 60 * 60_000;
-  catCache = { token: payload.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 23 * 60 * 60_000 };
-  return catCache.token;
+  const expiration = Date.parse(payload.expiresAt ?? '');
+  let jwtExpiration = NaN;
+  try {
+    const claims = JSON.parse(Buffer.from(payload.token.split('.')[1] ?? '', 'base64url').toString());
+    jwtExpiration = Number(claims.exp) * 1000;
+  } catch { /* Opaque tokens use the expiry supplied by the provider. */ }
+  const known = [expiration, jwtExpiration].filter(Number.isFinite);
+  return { token: payload.token, expiresAt: known.length ? Math.min(...known) : Date.now() + 23 * 60 * 60_000 };
 }
 
 export function normalizeWhatsAppRecipient(mobile: string): string {
@@ -52,7 +55,6 @@ export function normalizeWhatsAppRecipient(mobile: string): string {
 
 export async function sendGupshupRentTemplate(destination: string, params: string[]) {
   const config = gupshupConfig();
-  const token = await customerAppToken();
   const body = new URLSearchParams({
     channel: 'whatsapp',
     source: config.source,
@@ -60,17 +62,24 @@ export async function sendGupshupRentTemplate(destination: string, params: strin
     'src.name': config.appName,
     template: JSON.stringify({ id: config.templateId, params }),
   });
-  const response = await fetch(`${GUPSHUP_API}/wa/api/v1/template/msg`, {
+  const send = (token: string) => fetch(`${GUPSHUP_API}/wa/api/v1/template/msg`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
     signal: AbortSignal.timeout(15_000),
   });
-  const payload = await response.json().catch(async () => ({ message: (await response.text()).slice(0, 300) })) as { status?: string; messageId?: string; message?: string };
+  const acquire = () => sharedToken(config.appId, () => issueToken(config));
+  let credential = await acquire();
+  let response = await send(credential.token);
+  if (response.status === 401) {
+    await invalidateToken(config.appId, credential.generation);
+    credential = await acquire();
+    response = await send(credential.token);
+    if (response.status === 401) await invalidateToken(config.appId, credential.generation);
+  }
+  const payload = await response.json().catch(() => ({})) as { status?: string; messageId?: string; message?: string };
   if (!response.ok || payload.status === 'error' || !payload.messageId) {
     throw new Error(`Gupshup rejected the reminder (${response.status})${payload.message ? `: ${payload.message.slice(0, 240)}` : '.'}`);
   }
   return { providerMessageId: payload.messageId, submittedAt: new Date() };
 }
-
-export function resetGupshupTokenCache() { catCache = null; }
