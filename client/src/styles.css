@@ -312,7 +312,24 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .dashboard-overdue-callout>.dashboard-overdue-amount{color:#b77716;font-size:12px;font-weight:700;white-space:nowrap;text-decoration:none}
 .dashboard-overdue-callout>.dashboard-overdue-amount:hover{text-decoration:underline}
 .dashboard-overdue-amount:focus-visible{outline:2px solid currentColor;outline-offset:4px;border-radius:3px}
-.billing-row-actions{gap:6px 12px;flex-wrap:wrap}
+.billing-row-actions {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  align-items: start;
+  gap: 6px;
+  width: max-content;
+}
+.billing-row-actions .billing-record-payment { grid-column: 1 / -1; }
+.billing-row-actions :is(.business-primary, .business-secondary) {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.billing-row-actions .reminder-row-control { display: grid; gap: 3px; }
+.billing-row-actions .reminder-count { text-align: center; }
+.billing-row-actions :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .dashboard-priority-metrics{grid-template-columns:repeat(12,minmax(0,1fr));gap:12px;margin:0 0 15px}
 .dashboard-priority-metrics>.dashboard-metric{grid-column:span 3;min-height:104px;padding:16px;background:#fff;border-color:#e2e9ef;border-radius:12px;text-align:left}
 .dashboard-priority-metrics>.dashboard-metric:nth-child(5){grid-column:2/span 3}
